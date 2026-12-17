@@ -1,0 +1,76 @@
+name: probe-597
+on:
+  push:
+    branches: [probe-597]
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    steps:
+    - uses: actions/checkout@v6
+    - name: Toolchain facts
+      run: |
+        . /etc/os-release; echo "os=$PRETTY_NAME image=$ImageOS/$ImageVersion"
+        apt-config dump | grep -i variant || echo "apt: no architecture variant"
+        gcc --version | head -1; clang --version | head -1
+        gcc -Q --help=target | grep -E '^\s+-march=' || true
+        echo 'int main(void){return 0;}' > /tmp/t.c
+        gcc /tmp/t.c -o /tmp/t-gcc && { readelf -n /tmp/t-gcc | grep 'ISA needed' || echo 'gcc hello: no ISA note'; }
+        clang /tmp/t.c -o /tmp/t-clang && { readelf -n /tmp/t-clang | grep 'ISA needed' || echo 'clang hello: no ISA note'; }
+    - name: Configure build system (uasm)
+      run: |
+        wget -q "https://github.com/Terraspace/UASM/releases/download/v2.57r/uasm257_linux64.zip"
+        unzip uasm257_linux64.zip uasm
+        sudo install -m 755 uasm /usr/bin
+    - name: Build via clang
+      run: |
+        cd ${{ github.workspace }}/CPP
+        CC="clang" CXX="clang++" OUTDIR="$PWD/build-clang" ./build-lx.sh
+    - name: Build via gcc
+      run: |
+        cd ${{ github.workspace }}/CPP
+        CC="gcc" CXX="g++" OUTDIR="$PWD/build-gcc" ./build-lx.sh
+    - name: ISA notes of the built files
+      run: |
+        for f in CPP/build-gcc/* CPP/build-clang/*; do echo "$f: $(readelf -n "$f" | grep 'ISA needed' | sed 's/^ *//' || true)"; done
+    - name: Proposed build.yml check
+      continue-on-error: true
+      run: |
+        for f in CPP/build-gcc/* CPP/build-clang/*; do
+          if readelf -n "$f" | grep -q 'x86-64-v3'; then echo "::error::$f requires x86-64-v3"; exit 1; fi
+        done
+    - uses: actions/upload-artifact@v7
+      with:
+        name: bin-${{ matrix.runner }}
+        path: |
+          CPP/build-gcc/*
+          CPP/build-clang/*
+  run-on-ivybridge:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+    - name: Install qemu-user
+      run: sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user >/dev/null
+    - uses: actions/download-artifact@v8
+      with:
+        path: art
+    - name: Fetch the v26.05 release asset
+      run: |
+        curl -sSLO https://github.com/mcmilk/7-Zip-zstd/releases/download/v26.05-v1.5.7-R1/linux-gcc-x64.zip
+        mkdir -p art/release-v26.05-linux-gcc-x64 && unzip -q linux-gcc-x64.zip -d art/release-v26.05-linux-gcc-x64
+        find art -type f | sort
+    - name: Run 7zz under qemu-x86_64 -cpu IvyBridge
+      run: |
+        head -c 1048576 /dev/urandom > payload.bin
+        for f in $(find art -type f -name 7zz | sort); do
+          chmod +x "$f"; echo "== $f"
+          readelf -n "$f" | grep 'ISA needed' | sed 's/^ */   /' || echo "   no ISA note"
+          echo "   newest GLIBC symbol version: $(objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
+          rm -f t.7z
+          qemu-x86_64 -cpu IvyBridge "$f" a -m0=zstd t.7z payload.bin >/dev/null 2>err.txt; echo "   IvyBridge 'a -m0=zstd': rc=$? $(head -c 200 err.txt)"
+          qemu-x86_64 -cpu IvyBridge "$f" t t.7z >/dev/null 2>err.txt; echo "   IvyBridge 't': rc=$? $(head -c 200 err.txt)"
+          qemu-x86_64 -cpu max "$f" i >/dev/null 2>err.txt; echo "   -cpu max 'i': rc=$? $(head -c 200 err.txt)"
+        done

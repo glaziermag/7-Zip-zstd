@@ -64,6 +64,7 @@ jobs:
         find art -type f | sort
     - name: Run 7zz under qemu-x86_64 -cpu IvyBridge
       run: |
+        set +e
         head -c 1048576 /dev/urandom > payload.bin
         for f in $(find art -type f -name 7zz | sort); do
           chmod +x "$f"; echo "== $f"

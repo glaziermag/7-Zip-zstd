@@ -1,12 +1,20 @@
-name: probe-597-march
+name: probe-597-apt
 on:
   push:
-    branches: [probe-597-march]
+    branches: [probe-597-apt]
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v6
+    - name: Reinstall the baseline (non-amd64v3) C runtime dev packages
+      run: |
+        set +e
+        dpkg-query -W -f='before: ${Package} ${Version} ${Architecture}\n' libc6-dev libgcc-15-dev libstdc++-15-dev
+        sudo apt-get -o APT::Architecture-Variants="" update -qq
+        sudo apt-get -o APT::Architecture-Variants="" install -y --reinstall --allow-downgrades libc6-dev libgcc-15-dev libstdc++-15-dev 2>&1 | tail -15
+        echo "apt rc=${PIPESTATUS[0]}"
+        dpkg-query -W -f='after: ${Package} ${Version} ${Architecture}\n' libc6-dev libgcc-15-dev libstdc++-15-dev
     - name: Start files and hello-world ISA notes on this image
       run: |
         set +e
@@ -41,7 +49,7 @@ jobs:
         echo "ymm instructions in gcc 7zz: $(objdump -d CPP/build-gcc/7zz | grep -c '%ymm')"
     - uses: actions/upload-artifact@v7
       with:
-        name: bin-latest-march-v2
+        name: bin-latest-apt-baseline-v2
         path: |
           CPP/build-gcc/*
           CPP/build-clang/*

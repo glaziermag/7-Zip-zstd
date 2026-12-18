@@ -1,0 +1,66 @@
+name: probe-597-march
+on:
+  push:
+    branches: [probe-597-march]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v6
+    - name: Start files and hello-world ISA notes on this image
+      run: |
+        set +e
+        . /etc/os-release; echo "os=$PRETTY_NAME image=$ImageOS/$ImageVersion"
+        for f in /usr/lib/x86_64-linux-gnu/crt1.o /usr/lib/x86_64-linux-gnu/Scrt1.o /usr/lib/x86_64-linux-gnu/crti.o /usr/lib/x86_64-linux-gnu/crtn.o $(gcc -print-file-name=crtbeginS.o) $(gcc -print-file-name=crtendS.o); do
+          echo "$f: $(readelf -n "$f" 2>/dev/null | grep -o 'ISA needed:.*' || echo 'no ISA note')"
+        done
+        echo 'int main(void){return 0;}' > /tmp/t.c
+        for cc in gcc clang; do for m in x86-64 x86-64-v2; do
+          $cc -march=$m /tmp/t.c -o /tmp/t-$cc-$m -Wl,-z,isa-level-report=needed 2>/tmp/rep.txt
+          echo "$cc -march=$m: $(readelf -n /tmp/t-$cc-$m | grep -o 'ISA needed:.*' || echo 'no ISA note')"
+          sed 's/^/    ld: /' /tmp/rep.txt | head -8
+        done; done
+    - name: Configure build system (uasm)
+      run: |
+        wget -q "https://github.com/Terraspace/UASM/releases/download/v2.57r/uasm257_linux64.zip"
+        unzip uasm257_linux64.zip uasm
+        sudo install -m 755 uasm /usr/bin
+    - name: Build via clang with MY_ARCH=-march=x86-64-v2
+      run: |
+        cd ${{ github.workspace }}/CPP
+        MY_ARCH="-march=x86-64-v2" CC="clang" CXX="clang++" OUTDIR="$PWD/build-clang" ./build-lx.sh
+    - name: Build via gcc with MY_ARCH=-march=x86-64-v2
+      run: |
+        cd ${{ github.workspace }}/CPP
+        MY_ARCH="-march=x86-64-v2" CC="gcc" CXX="g++" OUTDIR="$PWD/build-gcc" ./build-lx.sh
+    - name: Confirm the flag reached the compiler, ISA notes of the outputs
+      run: |
+        set +e
+        grep -o -m1 -- '-march=x86-64-v2' CPP/7zip/Bundles/Alone2/_o/*.d 2>/dev/null | head -1 || true
+        for f in CPP/build-gcc/* CPP/build-clang/*; do echo "$f: $(readelf -n "$f" | grep -o 'ISA needed:.*' || echo 'no ISA note')"; done
+        echo "ymm instructions in gcc 7zz: $(objdump -d CPP/build-gcc/7zz | grep -c '%ymm')"
+    - uses: actions/upload-artifact@v7
+      with:
+        name: bin-latest-march-v2
+        path: |
+          CPP/build-gcc/*
+          CPP/build-clang/*
+  run-on-ivybridge:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+    - run: sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user >/dev/null
+    - uses: actions/download-artifact@v8
+      with:
+        path: art
+    - name: Run 7zz under qemu-x86_64 -cpu IvyBridge
+      run: |
+        set +e
+        head -c 1048576 /dev/urandom > payload.bin
+        for f in $(find art -type f -name 7zz | sort); do
+          chmod +x "$f"; echo "== $f"
+          readelf -n "$f" | grep -o 'ISA needed:.*' | sed 's/^/   /' || echo "   no ISA note"
+          rm -f t.7z
+          qemu-x86_64 -cpu IvyBridge "$f" a -m0=zstd t.7z payload.bin >/dev/null 2>err.txt; echo "   IvyBridge 'a -m0=zstd': rc=$? $(head -c 200 err.txt)"
+          qemu-x86_64 -cpu IvyBridge "$f" t t.7z >/dev/null 2>err.txt; echo "   IvyBridge 't': rc=$? $(head -c 200 err.txt)"
+        done
